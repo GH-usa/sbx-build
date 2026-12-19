@@ -59,6 +59,10 @@ struct VersionEntry: Decodable, Identifiable {
     var id: String { (version ?? "?") + "|" + downloadURL }
     var displayVersion: String { version ?? "未知版本" }
 
+    enum CodingKeys: String, CodingKey {
+        case version, date, localizedDescription, downloadURL, size, minOSVersion
+    }
+
     init(version: String?, date: String? = nil, localizedDescription: String? = nil, downloadURL: String, size: Int64? = nil, minOSVersion: String? = nil) {
         self.version = version
         self.date = date
