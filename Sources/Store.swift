@@ -8,8 +8,9 @@ final class SourceStore: ObservableObject {
     @Published var isLoading = false
     @Published var message: String?
 
-    private let key = "sbx.sources.v1"
-    private let builtin = "https://cdn.jsdelivr.net/gh/Jonny-Zhou/Source@main/apps.json"
+    private let key = "sbx.sources.v2"
+    private let builtin = "https://cdn.jsdelivr.net/gh/Jonny-Zhou/Source@release/apps.json"
+    private let popular = "https://cdn.jsdelivr.net/gh/vaeann/AltSource@main/apps-all.json"
 
     init() { load() }
 
@@ -18,7 +19,10 @@ final class SourceStore: ObservableObject {
            let arr = try? JSONDecoder().decode([SourceEntry].self, from: d) {
             sources = arr
         } else {
-            sources = [SourceEntry(name: "Jonny-Zhou Source", url: builtin)]
+            sources = [
+                SourceEntry(name: "Jonny's Apps", url: builtin),
+                SourceEntry(name: "热门软件合集", url: popular)
+            ]
             save()
         }
     }
@@ -75,7 +79,7 @@ final class SourceStore: ObservableObject {
         req.setValue("SBX/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         if let h = resp as? HTTPURLResponse, h.statusCode >= 400 {
-            throw NSError(domain: "SBX", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(h.statusCode)"])
+            throw NSError(domain: "SBX", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: h.statusCode == 404 ? "HTTP 404（源文件不存在，检查路径）" : "HTTP \(h.statusCode)"])
         }
         let file = try JSONDecoder().decode(SourceFile.self, from: data)
         return file.entries
