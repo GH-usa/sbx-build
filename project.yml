@@ -1,0 +1,27 @@
+name: SBX
+options:
+  bundleIdPrefix: com.minis
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  SBX:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.minis.sbx
+        INFOPLIST_FILE: Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        GENERATE_INFOPLIST_FILE: "NO"
+        ENABLE_BITCODE: "NO"
+schemes:
+  SBX:
+    build:
+      targets:
+        SBX: all
+    run:
+      config: Release
