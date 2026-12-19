@@ -72,6 +72,18 @@ final class SourceStore: ObservableObject {
     }
 
     static func fetch(url: String) async throws -> [AppEntry] {
+        do {
+            return try await fetchOnce(url: url)
+        } catch {
+            if url.contains("raw.githubusercontent.com"),
+               let alt = URL(string: "https://gh-proxy.com/" + url) {
+                return try await fetchOnce(url: alt.absoluteString)
+            }
+            throw error
+        }
+    }
+
+    static func fetchOnce(url: String) async throws -> [AppEntry] {
         guard let u = URL(string: url) else { throw URLError(.badURL) }
         var req = URLRequest(url: u)
         req.timeoutInterval = 30
