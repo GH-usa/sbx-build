@@ -9,7 +9,7 @@ final class SourceStore: ObservableObject {
     @Published var message: String?
 
     private let key = "sbx.sources.v1"
-    private let builtin = "https://raw.githubusercontent.com/Jonny-Zhou/Source/main/apps.json"
+    private let builtin = "https://cdn.jsdelivr.net/gh/Jonny-Zhou/Source@main/apps.json"
 
     init() { load() }
 
