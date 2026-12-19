@@ -1,7 +1,11 @@
 name: t
 on: workflow_dispatch
 jobs:
-  t:
-    runs-on: ubuntu-latest
+  m13:
+    runs-on: macos-13
     steps:
-      - run: echo hello
+      - run: uname -a
+  win:
+    runs-on: windows-latest
+    steps:
+      - run: cmd /c echo hi
