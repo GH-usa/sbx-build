@@ -1,8 +1,5 @@
 name: SideStore auto-select IPA
 
-# Push a branch named ss-autoselect (or run this workflow manually) and the
-# unsigned IPA appears both as a build artifact and as a Release asset.
-
 on:
   push:
     branches: [ss-autoselect]
@@ -13,58 +10,54 @@ permissions:
 
 jobs:
   build:
-    # Upstream nightly uses a custom "xcode-27" self-hosted label.
-    # Public macOS 26 runners ship Xcode 26; if the label is unavailable,
-    # switch to macos-15.
-    runs-on: macos-15
-    timeout-minutes: 120
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
     steps:
-      - name: Checkout builder repo
+      - name: Checkout builder
         uses: actions/checkout@v4
 
-      - name: Clone SideStore and apply the auto-select patch
+      - name: Checkout SideStore (patched)
         run: |
-          set -eo pipefail
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/SideStore/SideStore.git upstream
-          cd upstream
-          git apply --verbose "$GITHUB_WORKSPACE/patch/sidestore-autoselect.patch"
-          echo "upstream commit: $(git rev-parse --short HEAD)"
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/SideStore/SideStore.git src
+          cd src
+          git apply --check ../patch/sidestore-autoselect.patch
+          git apply ../patch/sidestore-autoselect.patch
+          echo "PATCH_OK $(git rev-parse --short HEAD)"
 
       - name: Install ldid
-        run: brew install ldid
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid
 
-      - name: Build archive
+      - name: Build, fakesign, package
+        working-directory: src
         run: |
           set -o pipefail
-          cd upstream
-          make build 2>&1 | tee /tmp/build.log | tail -n 40
-
-      - name: Fakesign and package IPA
-        run: |
-          set -o pipefail
-          cd upstream
+          make build 2>&1 | tee /tmp/build.log
           make fakesign
           make ipa
-          ls -lh SideStore.ipa
-          cp SideStore.ipa "$GITHUB_WORKSPACE/SideStore-autoselect.ipa"
+          ls -lh *.ipa
+          shasum -a 256 *.ipa
 
-      - name: Upload build artifact
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SideStore-autoselect-ipa
-          path: SideStore-autoselect.ipa
+          name: SideStore-autoselect-${{ matrix.os }}
+          path: src/*.ipa
           if-no-files-found: error
 
-      - name: Attach IPA to a Release
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: autoselect-${{ github.run_number }}-${{ github.run_attempt }}
-          name: SideStore auto-select build ${{ github.run_number }}
-          files: SideStore-autoselect.ipa
-          fail_on_unmatched_files: true
+          tag_name: autoselect-${{ github.run_number }}-${{ matrix.os }}
+          name: SideStore + auto-select (${{ matrix.os }})
           body: |
-            Built from SideStore/SideStore@${{ github.sha }} plus the
-            auto-select anisette-server patch.
-
-            ldid fakesigned only - sign with your own certificate
-            (SideStore / AltStore / Sideloadly) before installing.
+            SideStore built from upstream `a6cb0e7` with `sidestore-autoselect.patch`.
+            Adds the **Auto-Select at Sign-In** option: before every sign-in the app probes
+            the Anisette server list and uses the fastest healthy server.
+          files: src/*.ipa
+          fail_on_unmatched_files: true
