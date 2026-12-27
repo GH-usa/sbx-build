@@ -185,10 +185,10 @@ index 9c7201e..2aa5424 100644
              #keyPath(UserDefaults.disableAnisetteRotation): false,
              #keyPath(UserDefaults.useOnDeviceAnisette): true,
 diff --git a/AltStore/Settings/AnisetteServerList.swift b/AltStore/Settings/AnisetteServerList.swift
-index b9148a8..8d579fb 100644
+index b9148a8..f7fcf07 100644
 --- a/AltStore/Settings/AnisetteServerList.swift
 +++ b/AltStore/Settings/AnisetteServerList.swift
-@@ -247,6 +247,11 @@ struct AnisetteServersView: View {
+@@ -247,6 +247,12 @@ struct AnisetteServersView: View {
      @State private var showingImportAlert = false
      @State private var pendingImportData: Data? = nil
      @State private var pendingImportName: String? = nil
@@ -197,10 +197,11 @@ index b9148a8..8d579fb 100644
 +    @AppStorage("autoSelectAnisetteServer") private var autoSelectAtSignIn: Bool = true
 +    @State private var isProbingServers = false
 +    @State private var probeStatusText: String? = nil
++    @StateObject private var latencyMonitor = AnisetteLatencyMonitor()
      #if os(tvOS)
      @State private var showingTvOptionsMenu = false
      #endif
-@@ -264,6 +269,54 @@ struct AnisetteServersView: View {
+@@ -264,6 +270,54 @@ struct AnisetteServersView: View {
  
      var body: some View {
          List {
@@ -209,7 +210,7 @@ index b9148a8..8d579fb 100644
 +                Toggle(isOn: $autoSelectAtSignIn) {
 +                    VStack(alignment: .leading, spacing: 3) {
 +                        Text("Auto-Select at Sign-In")
-+                        Text("Probe every Anisette server when signing in and use the fastest healthy one.")
++                        Text("Probe every Anisette server when signing in, verify it can actually sign in, then use the quickest working one.")
 +                            .font(.caption)
 +                            .foregroundColor(.secondary)
 +                    }
@@ -229,7 +230,7 @@ index b9148a8..8d579fb 100644
 +                            if self.isProbingServers {
 +                                Text("Probing Servers…")
 +                            } else {
-+                                Text("Pick Fastest Server Now")
++                                Text("Test & Pick a Working Server")
 +                            }
 +                            if let probeStatusText {
 +                                Text(probeStatusText)
@@ -246,7 +247,7 @@ index b9148a8..8d579fb 100644
 +                Text("Auto-Select")
 +            } footer: {
 +                if self.autoSelectAtSignIn {
-+                    Text("Enabled — the fastest reachable server is selected automatically each time you sign in.")
++                    Text("Enabled — each sign-in picks the quickest server that passes a real sign-in check.")
 +                } else {
 +                    Text("Disabled — SideStore keeps using the server selected below.")
 +                }
@@ -255,10 +256,30 @@ index b9148a8..8d579fb 100644
              // Section 1: Server Selection
              Section {
                  if viewModel.items.isEmpty || viewModel.errorMessage != nil {
-@@ -751,6 +804,27 @@ struct AnisetteServersView: View {
+@@ -355,9 +409,13 @@ struct AnisetteServersView: View {
+                                         }
+                                     }
+ 
+-                                    Text(item.address)
+-                                        .font(.caption)
+-                                        .foregroundColor(.secondary)
++                                    HStack(spacing: 6) {
++                                        Text(item.address)
++                                            .font(.caption)
++                                            .foregroundColor(.secondary)
++
++                                        AnisetteLatencyBadge(state: latencyMonitor.state(for: item.address))
++                                    }
+                                 }
+ 
+                                 Spacer()
+@@ -749,8 +807,129 @@ struct AnisetteServersView: View {
+                 selectedServerURL = active
+             }
              await viewModel.fetchServers()
-         }
-     }
++            latencyMonitor.probeAll(viewModel.visibleItems.map { $0.address })
++        }
++    }
 +
 +    /// Probes all known servers now and makes the fastest healthy one the active server.
 +    @MainActor
@@ -268,27 +289,127 @@ index b9148a8..8d579fb 100644
 +        self.probeStatusText = nil
 +        defer { self.isProbingServers = false }
 +
-+        guard let best = await AnisetteAutoSelect.pickFastest() else {
++        guard let best = await AnisetteAutoSelect.pickFastestLoginCapable() else {
 +            self.probeStatusText = String(localized: "No healthy server responded")
 +            return
 +        }
 +
 +        UserDefaults.standard.menuAnisetteURL = best.address
 +        self.selectedServerURL = best.address
-+        self.probeStatusText = "\(AnisetteAutoSelect.hostLabel(for: best.address)) · \(Int((best.latency * 1000).rounded())) ms"
++        let ms = Int((best.latency * 1000).rounded())
++        if AnisetteAutoSelect.hasRecentVerification(best.address) {
++            self.probeStatusText = "\(AnisetteAutoSelect.hostLabel(for: best.address)) · \(ms) ms · \(String(localized: "sign-in verified"))"
++        } else {
++            self.probeStatusText = "\(AnisetteAutoSelect.hostLabel(for: best.address)) · \(ms) ms"
++        }
 +
 +        await viewModel.fetchServers()
 +        debugLog("Auto-select chose \(best.address) (\(Int(best.latency * 1000)) ms, \(best.headersCount) headers)")
 +    }
++}
++
++/// 服务器列表里每行的延时探针（并发、可取消）。
++final class AnisetteLatencyMonitor: ObservableObject {
++    enum State: Equatable {
++        case idle
++        case probing
++        case reachable(Int)
++        case unreachable
++    }
++
++    @Published private(set) var states: [String: State] = [:]
++    private var activeTask: Task<Void, Never>?
++
++    func state(for address: String) -> State {
++        states[address] ?? .idle
++    }
++
++    func probeAll(_ addresses: [String]) {
++        let unique = Array(Set(addresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }))
++            .filter { !$0.isEmpty }
++        guard !unique.isEmpty else { return }
++
++        activeTask?.cancel()
++        for address in unique {
++            states[address] = .probing
++        }
++
++        activeTask = Task { [weak self] in
++            let latencies = await AnisetteLatencyMonitor.measure(unique)
++            await MainActor.run { [weak self] in
++                guard let self else { return }
++                for address in unique {
++                    if let milliseconds = latencies[address] {
++                        self.states[address] = .reachable(milliseconds)
++                    } else {
++                        self.states[address] = .unreachable
++                    }
++                }
++            }
++        }
++    }
++
++    private static func measure(_ addresses: [String]) async -> [String: Int] {
++        await withTaskGroup(of: (String, Int?).self) { group in
++            for address in addresses {
++                group.addTask {
++                    let latency = await AnisetteAutoSelect.probeLatency(address: address)
++                    return (address, latency)
++                }
++            }
++
++            var result: [String: Int] = [:]
++            for await (address, latency) in group {
++                if let latency {
++                    result[address] = latency
++                }
++            }
++            return result
+         }
+     }
  }
  
++/// 延时徽章：128 ms / Timeout
++struct AnisetteLatencyBadge: View {
++    let state: AnisetteLatencyMonitor.State
++
++    var body: some View {
++        switch state {
++        case .idle:
++            EmptyView()
++        case .probing:
++            Text(verbatim: "…")
++                .font(.caption2)
++                .foregroundColor(.secondary)
++        case .reachable(let milliseconds):
++            Text(verbatim: "\(milliseconds) ms")
++                .font(.caption2.monospacedDigit())
++                .foregroundColor(self.color(for: milliseconds))
++        case .unreachable:
++            Text("Timeout")
++                .font(.caption2)
++                .foregroundColor(.red)
++        }
++    }
  
++    private func color(for milliseconds: Int) -> Color {
++        switch milliseconds {
++        case ..<300:
++            return .green
++        case ..<900:
++            return .orange
++        default:
++            return .red
++        }
++    }
++}
+\ No newline at end of file
 diff --git a/SideStore/Core/Anisette/AnisetteAutoSelect.swift b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
 new file mode 100644
-index 0000000..97e700a
+index 0000000..b683a67
 --- /dev/null
 +++ b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,395 @@
 +//
 +//  AnisetteAutoSelect.swift
 +//  SideStore
@@ -350,10 +471,10 @@ index 0000000..97e700a
 +        guard self.isEnabled else { return }
 +
 +        let chosen: AnisetteServerProbe?
-+        if let cached = self.cachedProbe() {
++        if let cached = self.cachedProbe(), self.hasRecentVerification(cached.address) {
 +            chosen = cached
 +        } else {
-+            chosen = await self.pickFastest()
++            chosen = await self.pickFastestLoginCapable()
 +        }
 +
 +        guard let chosen else {
@@ -392,6 +513,110 @@ index 0000000..97e700a
 +            self.store(best)
 +        }
 +        return best
++    }
++
++    /// 登录专用：先并发测速，再对最快的几台做“真能登录”的深度验证，返回最快且可登录的一台。
++    /// 深度验证走的是完整 provisioning 流程，因此能排掉“HTTP 通了但取不到数据”的服务器。
++    static func pickFastestLoginCapable() async -> AnisetteServerProbe? {
++        let candidates = await self.candidateAddresses()
++        guard !candidates.isEmpty else { return nil }
++
++        var probed: [AnisetteServerProbe] = []
++        await withTaskGroup(of: AnisetteServerProbe?.self) { group in
++            for address in candidates {
++                group.addTask {
++                    await AnisetteAutoSelect.probe(address: address)
++                }
++            }
++            for await probe in group {
++                guard let probe else { continue }
++                probed.append(probe)
++            }
++        }
++        guard !probed.isEmpty else { return nil }
++        probed.sort { $0.latency < $1.latency }
++
++        if let verified = self.recentlyVerified(in: probed) {
++            self.store(verified)
++            return verified
++        }
++
++        let shortlist = Array(probed.prefix(3))
++        var verdicts: [String: Bool] = [:]
++        await withTaskGroup(of: (String, Bool).self) { group in
++            for probe in shortlist {
++                group.addTask {
++                    let ok = await AnisetteProvider.verifyLoginCapable(address: probe.address)
++                    return (probe.address, ok)
++                }
++            }
++            for await (address, ok) in group where ok {
++                verdicts[address] = true
++            }
++        }
++
++        if let best = probed.first(where: { verdicts[$0.address] == true }) {
++            self.store(best)
++            self.storeVerified(best.address)
++            return best
++        }
++
++        debugLog("[AnisetteAutoSelect] Deep verification failed for all probed servers; falling back to quickest.")
++        return probed.first
++    }
++
++    /// 单次快速测速，供服务器列表展示延时用。返回毫秒，nil 表示不可用。
++    static func probeLatency(address: String, timeout: TimeInterval = 4) async -> Int? {
++        let normalized = address.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard let url = URL(string: normalized) else { return nil }
++
++        var request = URLRequest(url: url)
++        request.httpMethod = "GET"
++        request.timeoutInterval = timeout
++        request.cachePolicy = .reloadIgnoringLocalCacheData
++        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
++
++        let started = Date()
++        do {
++            let (data, response) = try await URLSession.shared.data(for: request)
++            let latency = Date().timeIntervalSince(started)
++            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
++            guard let object = try? JSONSerialization.jsonObject(with: data),
++                  let headers = object as? [String: Any],
++                  let machineIdentifier = headers["X-Apple-I-MD"] as? String,
++                  !machineIdentifier.isEmpty
++            else { return nil }
++            return Int((latency * 1000).rounded())
++        } catch {
++            return nil
++        }
++    }
++
++    // MARK: - “已验证可登录”缓存
++
++    private static var verifiedKey: String { "anisetteAutoSelectVerifiedAt" }
++
++    static func storeVerified(_ address: String) {
++        let payload: [String: Any] = [address: Date().timeIntervalSince1970]
++        UserDefaults.standard.set(payload, forKey: self.verifiedKey)
++    }
++
++    static func hasRecentVerification(_ address: String) -> Bool {
++        guard let payload = UserDefaults.standard.dictionary(forKey: self.verifiedKey),
++              let stamp = payload[address] as? TimeInterval
++        else { return false }
++        return Date().timeIntervalSince1970 - stamp < 90
++    }
++
++    private static func recentlyVerified(in probes: [AnisetteServerProbe]) -> AnisetteServerProbe? {
++        guard let payload = UserDefaults.standard.dictionary(forKey: self.verifiedKey), !payload.isEmpty else {
++            return nil
++        }
++        let now = Date().timeIntervalSince1970
++        return probes.first { probe in
++            guard let stamp = payload[probe.address] as? TimeInterval else { return false }
++            return now - stamp < 90
++        }
 +    }
 +
 +    /// Probes a single server twice and keeps the better measurement.
@@ -582,10 +807,10 @@ index 0000000..97e700a
 +}
 \ No newline at end of file
 diff --git a/SideStore/Core/Anisette/AnisetteProvider.swift b/SideStore/Core/Anisette/AnisetteProvider.swift
-index bd62860..914f5e0 100644
+index bd62860..cbb77b9 100644
 --- a/SideStore/Core/Anisette/AnisetteProvider.swift
 +++ b/SideStore/Core/Anisette/AnisetteProvider.swift
-@@ -21,52 +21,76 @@ enum AnisetteProvider {
+@@ -21,52 +21,130 @@ enum AnisetteProvider {
      }
  
      private static func fetchRemote(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
@@ -688,10 +913,64 @@ index bd62860..914f5e0 100644
 +            if reusesCachedADI {
 +                debugLog("[AnisetteProvider] Every Anisette server failed with the cached ADI; retrying with fresh provisioning…")
 +            }
++        }
++
++        AnisetteAutoSelect.noteServersExhausted()
++        throw lastError ?? AnisetteError.noServersConfigured
++    }
++
++    // MARK: - 登录能力检测
++
++    /// 真正意义上的“这台服务器能不能登录”：完整走一遍远程取 anisette 数据的流程
++    /// （provisioning + 取数据），拿到 machineID / 一次性密码才算通过。
++    /// 用随机 identifier，不污染真实设备的缓存。
++    static func verifyLoginCapable(address: String, timeout: TimeInterval = 7) async -> Bool {
++        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard let serverURL = URL(string: trimmed) else { return false }
++
++        let provider = SideSign.AnisetteDataManager.shared
++        let identifier = UUID()
++        let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
++        let challenge = Task<ALTAnisetteData?, Never> {
++            do {
++                let result = try await provider.fetchAnisetteData(
++                    mode: .remote(server: serverURL),
++                    identifier: identifier,
++                    existingAdiBlob: nil,
++                    headers: headers,
++                    onError: { _ in false }
++                )
++                let data = result.data
++                guard !data.machineID.isEmpty, !data.oneTimePassword.isEmpty else { return nil }
++                return data
++            } catch {
++                debugLog("[AnisetteProvider] verify \(trimmed) failed: \(error)")
++                return nil
++            }
++        }
++
++        let deadline = Task<ALTAnisetteData?, Never> {
++            try? await Task.sleep(nanoseconds: UInt64(max(timeout, 1) * 1_000_000_000))
++            return nil
++        }
++
++        let winner = await withTaskGroup(of: ALTAnisetteData?.self) { group in
++            group.addTask { await challenge.value }
++            group.addTask { await deadline.value }
++            let first = await group.next() ?? nil
++            group.cancelAll()
++            return first
          }
  
 -        return anisetteData
-+        AnisetteAutoSelect.noteServersExhausted()
-+        throw lastError ?? AnisetteError.noServersConfigured
++        challenge.cancel()
++        deadline.cancel()
++
++        if winner != nil {
++            AnisetteAutoSelect.registerSuccess(trimmed)
++        } else {
++            AnisetteAutoSelect.registerFailure(trimmed)
++        }
++        return winner != nil
      }
  }
