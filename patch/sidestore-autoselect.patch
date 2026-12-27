@@ -1,8 +1,19 @@
 diff --git a/AltStore/Authentication/AuthenticationViewController.swift b/AltStore/Authentication/AuthenticationViewController.swift
-index ed4ee3f..ddd84ad 100644
+index ed4ee3f..bc9ecf2 100644
 --- a/AltStore/Authentication/AuthenticationViewController.swift
 +++ b/AltStore/Authentication/AuthenticationViewController.swift
-@@ -42,6 +42,11 @@ final class AuthenticationViewController: UIViewController
+@@ -16,6 +16,10 @@ final class AuthenticationViewController: UIViewController
+     var completionHandler: (((ALTAccount, ALTAppleAPISession, String)?) -> Void)?
+     
+     private weak var toastView: ToastView?
++
++    // 登录失败时“换服务器自动重试”的状态
++    private var automaticSignInAttempts = 0
++    private static let maximumAutomaticSignInAttempts = 2
+     
+     @IBOutlet private var appleIDTextField: UITextField!
+     @IBOutlet private var passwordTextField: UITextField!
+@@ -42,6 +46,11 @@ final class AuthenticationViewController: UIViewController
                      debugLog("AuthenticationViewController: Server list refresh request Failed for sourceURL: \(sourceURL) Error: \(error)")
                  }
              }
@@ -14,11 +25,13 @@ index ed4ee3f..ddd84ad 100644
          }
          
          self.signInButton.activityIndicatorView.style = .medium
-@@ -164,7 +169,16 @@ private extension AuthenticationViewController
+@@ -164,7 +173,18 @@ private extension AuthenticationViewController
          self.passwordTextField.resignFirstResponder()
          
          self.signInButton.isIndicatingActivity = true
 -        
++        self.automaticSignInAttempts = 0
++        AnisetteAutoSelect.beginSignInCycle()
 +
 +        Task { @MainActor in
 +            // Pick the fastest healthy Anisette server for this sign-in.
@@ -32,6 +45,120 @@ index ed4ee3f..ddd84ad 100644
          self.authenticationHandler?(emailAddress, password) { (result) in
              switch result
              {
+@@ -182,16 +202,21 @@ private extension AuthenticationViewController
+ 
+             case .failure(let error as NSError):
+                 debugLog("AuthenticationViewController: Authentication failed with error: \(error)")
+-                DispatchQueue.main.async {
+-                    let error = error.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
+-                    let toastView = ToastView(error: error)
+-                    toastView.show(in: self)
+-                    toastView.backgroundColor = .white
+-                    toastView.textLabel.textColor = .altPrimary
+-                    toastView.detailTextLabel.textColor = .altPrimary
+-                    self.toastView = toastView
+-                    
+-                    self.signInButton.isIndicatingActivity = false
++                if self.shouldAutomaticallyRetrySignIn(after: error) {
++                    self.performAutomaticRetrySignIn(emailAddress: emailAddress, password: password)
++                }
++                else {
++                    DispatchQueue.main.async {
++                        let error = error.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
++                        let toastView = ToastView(error: error)
++                        toastView.show(in: self)
++                        toastView.backgroundColor = .white
++                        toastView.textLabel.textColor = .altPrimary
++                        toastView.detailTextLabel.textColor = .altPrimary
++                        self.toastView = toastView
++
++                        self.signInButton.isIndicatingActivity = false
++                    }
+                 }
+                 
+             case .success((let account, let session)):
+@@ -214,6 +239,81 @@ private extension AuthenticationViewController
+         }
+     }
+     
++    /// 判断这次登录失败是否值得“换服务器自动重试”。
++    /// 只为网络 / anisette 服务器类问题重试；密码、验证码、账号锁定等绝不重试，
++    /// 避免反复失败把 Apple ID 锁掉。
++    private func shouldAutomaticallyRetrySignIn(after error: NSError) -> Bool {
++        guard self.automaticSignInAttempts < Self.maximumAutomaticSignInAttempts else {
++            return false
++        }
++
++        let message = (error.localizedDescription + " " + (error.localizedFailureReason ?? "")).lowercased()
++        let fatalKeywords = [
++            "password", "credential", "incorrect", "locked", "disabled",
++            "verification code", "two-factor", "two factor",
++            "密码", "验证码", "双重认证", "锁定", "已停用",
++        ]
++        if fatalKeywords.contains(where: { message.contains($0) }) {
++            return false
++        }
++
++        if error.domain == NSURLErrorDomain {
++            return true
++        }
++        if AnisetteAutoSelect.didExhaustServersRecently {
++            return true
++        }
++
++        let serverKeywords = [
++            "anisette", "server", "timed out", "timeout", "network",
++            "connection", "offline", "服务器", "网络", "超时", "无法连接", "连接失败",
++        ]
++        return serverKeywords.contains(where: { message.contains($0) })
++    }
++
++    /// 自动切到下一台 Anisette 服务器，并用同一份账号密码重试登录。
++    private func performAutomaticRetrySignIn(emailAddress: String, password: String) {
++        self.automaticSignInAttempts += 1
++        let attempt = self.automaticSignInAttempts
++
++        Task { @MainActor in
++            guard let nextServer = await AnisetteAutoSelect.advanceToNextSignInServer() else {
++                debugLog("AuthenticationViewController: No untried Anisette server left; giving up automatic retry.")
++                let error = NSError(
++                    domain: "SideStore",
++                    code: 0,
++                    userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Every Anisette server failed. Please check your network and try again later.", comment: "")]
++                ).withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
++                let toastView = ToastView(error: error)
++                toastView.show(in: self)
++                toastView.backgroundColor = .white
++                toastView.textLabel.textColor = .altPrimary
++                toastView.detailTextLabel.textColor = .altPrimary
++                self.toastView = toastView
++                self.signInButton.isIndicatingActivity = false
++                return
++            }
++
++            debugLog("AuthenticationViewController: Retrying sign-in with Anisette server \(nextServer) (attempt \(attempt)/\(Self.maximumAutomaticSignInAttempts))")
++
++            let message = String(
++                format: NSLocalizedString("Sign-in failed. Switching to another Anisette server and retrying… (%1$d/%2$d)", comment: ""),
++                attempt,
++                Self.maximumAutomaticSignInAttempts
++            )
++            let toastError = NSError(domain: "SideStore", code: 0, userInfo: [NSLocalizedDescriptionKey: message])
++                .withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
++            let toastView = ToastView(error: toastError)
++            toastView.show(in: self)
++            toastView.backgroundColor = .white
++            toastView.textLabel.textColor = .altPrimary
++            toastView.detailTextLabel.textColor = .altPrimary
++            self.toastView = toastView
++
++            self.performAuthentication(emailAddress: emailAddress, password: password)
++        }
++    }
++
+     @IBAction func cancel(_ sender: UIBarButtonItem)
+     {
+         self.dismiss(animated: true) { [weak self] in
 diff --git a/AltStore/Core/Extensions/UserDefaults+AltStore.swift b/AltStore/Core/Extensions/UserDefaults+AltStore.swift
 index 9c7201e..2aa5424 100644
 --- a/AltStore/Core/Extensions/UserDefaults+AltStore.swift
@@ -158,10 +285,10 @@ index b9148a8..8d579fb 100644
  
 diff --git a/SideStore/Core/Anisette/AnisetteAutoSelect.swift b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
 new file mode 100644
-index 0000000..a9d537e
+index 0000000..97e700a
 --- /dev/null
 +++ b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,291 @@
 +//
 +//  AnisetteAutoSelect.swift
 +//  SideStore
@@ -350,5 +477,221 @@ index 0000000..a9d537e
 +        defaults.set(probe.latency, forKey: self.cacheLatencyKey)
 +        defaults.set(Date(), forKey: self.cacheDateKey)
 +    }
++
++    // MARK: - 登录失败时逐个切换服务器
++
++    private static let recentFailuresKey = "anisetteAutoSelectRecentFailures"
++    private static let exhaustedKey = "anisetteAutoSelectLastExhaustedAt"
++    private static let triedServersKey = "anisetteAutoSelectTriedServers"
++
++    /// 失败记录的有效期：在这段时间内，该服务器会被排到最后再试
++    static let failureCooldown: TimeInterval = 300
++
++    private static func recentFailures() -> [String: Date] {
++        let defaults = UserDefaults.standard
++        guard let map = defaults.dictionary(forKey: self.recentFailuresKey) as? [String: Date] else {
++            return [:]
++        }
++        let cutoff = Date().addingTimeInterval(-self.failureCooldown)
++        return map.filter { $0.value > cutoff }
++    }
++
++    /// 记录某台服务器刚刚失败，下一轮优先试别的
++    static func registerFailure(_ address: String) {
++        guard !address.isEmpty else { return }
++        var map = recentFailures()
++        map[address] = Date()
++        UserDefaults.standard.set(map, forKey: self.recentFailuresKey)
++    }
++
++    /// 某台服务器刚刚可用，清掉它的失败记录
++    static func registerSuccess(_ address: String) {
++        guard !address.isEmpty else { return }
++        var map = recentFailures()
++        guard map[address] != nil else { return }
++        map.removeValue(forKey: address)
++        UserDefaults.standard.set(map, forKey: self.recentFailuresKey)
++    }
++
++    /// 所有服务器都试失败了，通知登录层可以自动换服重试
++    static func noteServersExhausted() {
++        UserDefaults.standard.set(Date(), forKey: self.exhaustedKey)
++    }
++
++    /// 最近 30 秒内是否出现过“所有服务器都失败”
++    static var didExhaustServersRecently: Bool {
++        guard let date = UserDefaults.standard.object(forKey: self.exhaustedKey) as? Date else {
++            return false
++        }
++        return Date().timeIntervalSince(date) < 30
++    }
++
++    /// 服务器尝试顺序：当前 → 同步列表 → 默认地址 → 最近失败的（越早失败越优先再试）
++    static func failoverAddresses(preferring current: String?, synced: [String], fallback: String? = nil) -> [String] {
++        var ordered: [String] = []
++        var seen = Set<String>()
++
++        func add(_ raw: String?) {
++            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return }
++            guard !seen.contains(raw) else { return }
++            seen.insert(raw)
++            ordered.append(raw)
++        }
++
++        add(current)
++        for address in synced {
++            add(address)
++        }
++        add(fallback)
++        add(AppConstants.Anisette.Servers.defaultServerURL)
++
++        let failures = recentFailures()
++        let healthy = ordered.filter { failures[$0] == nil }
++        let failed = ordered
++            .filter { failures[$0] != nil }
++            .sorted { (failures[$0] ?? .distantPast) < (failures[$1] ?? .distantPast) }
++        return healthy + failed
++    }
++
++    /// 新一轮登录开始：清空“本轮已试过”的记录
++    static func beginSignInCycle() {
++        UserDefaults.standard.removeObject(forKey: self.triedServersKey)
++    }
++
++    /// 登录失败后切到下一台还没试过的服务器；返回 nil 表示全都试过了
++    static func advanceToNextSignInServer() async -> String? {
++        let defaults = UserDefaults.standard
++        var tried = Set(defaults.stringArray(forKey: self.triedServersKey) ?? [])
++        let current = defaults.menuAnisetteURL
++        if !current.isEmpty {
++            tried.insert(current)
++            registerFailure(current)
++        }
++
++        let synced = await AnisetteServersManager.shared.getActiveServerURLs()
++        let candidates = failoverAddresses(preferring: nil, synced: synced, fallback: defaults.defaultServerURL)
++        guard let next = candidates.first(where: { !tried.contains($0) }) else {
++            return nil
++        }
++
++        tried.insert(next)
++        defaults.set(Array(tried), forKey: self.triedServersKey)
++        defaults.menuAnisetteURL = next
++        return next
++    }
 +}
 \ No newline at end of file
+diff --git a/SideStore/Core/Anisette/AnisetteProvider.swift b/SideStore/Core/Anisette/AnisetteProvider.swift
+index bd62860..914f5e0 100644
+--- a/SideStore/Core/Anisette/AnisetteProvider.swift
++++ b/SideStore/Core/Anisette/AnisetteProvider.swift
+@@ -21,52 +21,76 @@ enum AnisetteProvider {
+     }
+ 
+     private static func fetchRemote(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
+-        let serverUrlStrings = await AnisetteServersManager.shared.getActiveServerURLs()
+-        let servers = serverUrlStrings.compactMap { URL(string: $0) }
+-        guard !servers.isEmpty else {
++        // 登录取 anisette 数据时的服务器候选：当前服务器优先，然后是同步列表 / 默认地址，
++        // 最近失败过的服务器排最后。某台失败就换下一台，一个接一个重试。
++        let syncedServers = await AnisetteServersManager.shared.getActiveServerURLs()
++        let currentServer = UserDefaults.standard.menuAnisetteURL
++        let candidates = AnisetteAutoSelect.failoverAddresses(
++            preferring: currentServer,
++            synced: syncedServers,
++            fallback: UserDefaults.standard.defaultServerURL
++        )
++        guard !candidates.isEmpty else {
+             throw AnisetteError.noServersConfigured
+         }
+ 
+-        let lastServer = UserDefaults.standard.menuAnisetteURL
+-        let startIndex = servers.firstIndex(where: { $0.absoluteString == lastServer }) ?? 0
+-
+         let provider = SideSign.AnisetteDataManager.shared
+-        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
++        let cachedBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
+         let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+         let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+ 
+-        let (anisetteData, newAdiBlob) = try await provider.fetchAnisetteDataWithFailover(
+-            servers: UserDefaults.standard.disableAnisetteRotation ? [servers[startIndex]] : servers,
+-            startIndex: startIndex,
+-            identifier: identifier,
+-            existingAdiBlob: existingBlob,
+-            headers: headers,
+-            onError: { error in
+-                if let anisetteError = error as? SideSign.AnisetteError,
+-                   case .outdatedV1Server(let serverURL, _) = anisetteError {
+-                    if UserDefaults.standard.defaultServerURL == serverURL.absoluteString {
+-                        return true
+-                    }
+-                    if let handler = handler {
+-                        let shouldContinue = try await handler.warnOutdatedAnisetteServer()
+-                        if shouldContinue {
+-                            UserDefaults.standard.defaultServerURL = serverURL.absoluteString
++        var lastError: Error?
++
++        // 第一轮沿用缓存的 ADI；全部失败后丢掉 ADI 再轮流试一轮，
++        // 因为缓存的 ADI 可能已经和失效的服务器绑死，重新 provisioning 才能继续。
++        for reusesCachedADI in [true, false] {
++            for address in candidates {
++                guard let serverURL = URL(string: address) else { continue }
++
++                do {
++                    let result = try await provider.fetchAnisetteData(
++                        mode: .remote(server: serverURL),
++                        identifier: identifier,
++                        existingAdiBlob: reusesCachedADI ? cachedBlob : nil,
++                        headers: headers,
++                        onError: { error in
++                            if let anisetteError = error as? SideSign.AnisetteError,
++                               case .outdatedV1Server(let serverURL, _) = anisetteError {
++                                if UserDefaults.standard.defaultServerURL == serverURL.absoluteString {
++                                    return true
++                                }
++                                if let handler = handler {
++                                    let shouldContinue = try await handler.warnOutdatedAnisetteServer()
++                                    if shouldContinue {
++                                        UserDefaults.standard.defaultServerURL = serverURL.absoluteString
++                                    }
++                                    return shouldContinue
++                                }
++                            }
++                            return false
+                         }
+-                        return shouldContinue
++                    )
++
++                    UserDefaults.standard.menuAnisetteURL = address
++                    if let freshBlob = result.newAdiBlob {
++                        AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
+                     }
++                    AnisetteAutoSelect.registerSuccess(address)
++                    debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(address)")
++                    return result.data
++                } catch {
++                    lastError = error
++                    AnisetteAutoSelect.registerFailure(address)
++                    debugLog("[AnisetteProvider] Anisette server \(address) failed: \(error)")
+                 }
+-                return false
+-            },
+-            onSuccess: { successfulServer in
+-                UserDefaults.standard.menuAnisetteURL = successfulServer.absoluteString
+-                debugLog("[AnisetteProvider] Successfully fetched Anisette data from \(successfulServer.absoluteString)")
+             }
+-        )
+ 
+-        if let freshBlob = newAdiBlob {
+-            AnisetteConfigManager.shared.anisetteAdiBlob = freshBlob.base64EncodedString()
++            if reusesCachedADI {
++                debugLog("[AnisetteProvider] Every Anisette server failed with the cached ADI; retrying with fresh provisioning…")
++            }
+         }
+ 
+-        return anisetteData
++        AnisetteAutoSelect.noteServersExhausted()
++        throw lastError ?? AnisetteError.noServersConfigured
+     }
+ }

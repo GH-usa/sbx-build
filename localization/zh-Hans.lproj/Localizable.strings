@@ -1140,3 +1140,7 @@
 "Enabled — the fastest reachable server is selected automatically each time you sign in." = "已开启 — 每次登录都会自动选择当前网络下最快的可用服务器。";
 "Disabled — SideStore keeps using the server selected below." = "已关闭 — SideStore 仍使用下方选中的服务器。";
 "No healthy server responded" = "没有服务器响应，继续沿用原来的服务器";
+
+/* 登录失败：自动换服务器重试 */
+"Sign-in failed. Switching to another Anisette server and retrying… (%1$d/%2$d)" = "登录失败，正在切换到另一台服务器重试…（%1$d/%2$d）";
+"Every Anisette server failed. Please check your network and try again later." = "所有 Anisette 服务器都无法连接，请检查网络后再试。";

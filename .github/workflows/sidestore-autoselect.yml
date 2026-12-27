@@ -130,5 +130,10 @@ jobs:
             SideStore built from upstream with `sidestore-autoselect.patch`.
             Adds the **Auto-Select at Sign-In** option: before every sign-in the app
             probes the Anisette server list and uses the fastest healthy server.
+
+            If a server fails, the app now walks down the server list one by one and
+            retries automatically (also resetting a stale ADI blob), and if the whole
+            sign-in still fails on network/server errors it switches servers and
+            retries the sign-in itself. Simplified Chinese localization is included.
           files: src/*.ipa
           fail_on_unmatched_files: true
