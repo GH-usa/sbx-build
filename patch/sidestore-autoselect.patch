@@ -1,0 +1,348 @@
+diff --git a/AltStore/Authentication/AuthenticationViewController.swift b/AltStore/Authentication/AuthenticationViewController.swift
+index ed4ee3f..ddd84ad 100644
+--- a/AltStore/Authentication/AuthenticationViewController.swift
++++ b/AltStore/Authentication/AuthenticationViewController.swift
+@@ -42,6 +42,11 @@ final class AuthenticationViewController: UIViewController
+                     debugLog("AuthenticationViewController: Server list refresh request Failed for sourceURL: \(sourceURL) Error: \(error)")
+                 }
+             }
++
++            // Auto-select: probe servers now so the first sign-in uses the fastest healthy one.
++            if !(await AnisetteServersManager.shared.getActiveServerURLs()).isEmpty {
++                await AnisetteAutoSelect.applyFastestIfEnabled()
++            }
+         }
+         
+         self.signInButton.activityIndicatorView.style = .medium
+@@ -164,7 +169,16 @@ private extension AuthenticationViewController
+         self.passwordTextField.resignFirstResponder()
+         
+         self.signInButton.isIndicatingActivity = true
+-        
++
++        Task { @MainActor in
++            // Pick the fastest healthy Anisette server for this sign-in.
++            await AnisetteAutoSelect.applyFastestIfEnabled()
++            self.performAuthentication(emailAddress: emailAddress, password: password)
++        }
++    }
++
++    private func performAuthentication(emailAddress: String, password: String)
++    {
+         self.authenticationHandler?(emailAddress, password) { (result) in
+             switch result
+             {
+diff --git a/AltStore/Core/Extensions/UserDefaults+AltStore.swift b/AltStore/Core/Extensions/UserDefaults+AltStore.swift
+index 9c7201e..2aa5424 100644
+--- a/AltStore/Core/Extensions/UserDefaults+AltStore.swift
++++ b/AltStore/Core/Extensions/UserDefaults+AltStore.swift
+@@ -52,6 +52,12 @@ public extension UserDefaults
+         get { self.string(forKey: #function) ?? "" }
+         set { self.set(newValue, forKey: #function) }
+     }
++    /// When enabled, SideStore probes the Anisette server list and uses the
++    /// fastest healthy server for every sign-in.
++    @objc var autoSelectAnisetteServer: Bool {
++        get { self.bool(forKey: #function) }
++        set { self.set(newValue, forKey: #function) }
++    }
+     @objc var menuAnisetteList: String {
+         get { self.string(forKey: #function) ?? "" }
+         set { self.set(newValue, forKey: #function) }
+@@ -550,6 +556,7 @@ public extension UserDefaults
+             #keyPath(UserDefaults.betaUdpatesTrack): defaultBetaUpdatesTrack,
+             #keyPath(UserDefaults.menuAnisetteList): AppConstants.Anisette.Servers.defaultSource,
+             #keyPath(UserDefaults.menuAnisetteURL): AppConstants.Anisette.Servers.defaultServerURL,
++            #keyPath(UserDefaults.autoSelectAnisetteServer): true,
+             #keyPath(UserDefaults.isAnisetteOfflineMode): false,
+             #keyPath(UserDefaults.disableAnisetteRotation): false,
+             #keyPath(UserDefaults.useOnDeviceAnisette): true,
+diff --git a/AltStore/Settings/AnisetteServerList.swift b/AltStore/Settings/AnisetteServerList.swift
+index b9148a8..0f36f40 100644
+--- a/AltStore/Settings/AnisetteServerList.swift
++++ b/AltStore/Settings/AnisetteServerList.swift
+@@ -247,6 +247,11 @@ struct AnisetteServersView: View {
+     @State private var showingImportAlert = false
+     @State private var pendingImportData: Data? = nil
+     @State private var pendingImportName: String? = nil
++
++    // MARK: Auto-Select at Sign-In
++    @AppStorage("autoSelectAnisetteServer") private var autoSelectAtSignIn: Bool = true
++    @State private var isProbingServers = false
++    @State private var probeStatusText: String? = nil
+     #if os(tvOS)
+     @State private var showingTvOptionsMenu = false
+     #endif
+@@ -264,6 +269,48 @@ struct AnisetteServersView: View {
+ 
+     var body: some View {
+         List {
++            // Section 0: Auto-Select at Sign-In
++            Section {
++                Toggle(isOn: $autoSelectAtSignIn) {
++                    VStack(alignment: .leading, spacing: 3) {
++                        Text("Auto-Select at Sign-In")
++                        Text("Probe every Anisette server when signing in and use the fastest healthy one.")
++                            .font(.caption)
++                            .foregroundColor(.secondary)
++                    }
++                }
++
++                Button {
++                    Task { await self.pickFastestServerNow() }
++                } label: {
++                    HStack(spacing: 10) {
++                        if self.isProbingServers {
++                            ProgressView()
++                        } else {
++                            Image(systemName: "bolt.horizontal.circle")
++                        }
++
++                        VStack(alignment: .leading, spacing: 2) {
++                            Text(self.isProbingServers ? "Probing Servers…" : "Pick Fastest Server Now")
++                            if let probeStatusText {
++                                Text(probeStatusText)
++                                    .font(.caption)
++                                    .foregroundColor(.secondary)
++                            }
++                        }
++
++                        Spacer()
++                    }
++                }
++                .disabled(!self.autoSelectAtSignIn || self.isProbingServers)
++            } header: {
++                Text("Auto-Select")
++            } footer: {
++                Text(self.autoSelectAtSignIn
++                     ? "Enabled — the fastest reachable server is selected automatically each time you sign in."
++                     : "Disabled — SideStore keeps using the server selected below.")
++            }
++
+             // Section 1: Server Selection
+             Section {
+                 if viewModel.items.isEmpty || viewModel.errorMessage != nil {
+@@ -751,6 +798,27 @@ struct AnisetteServersView: View {
+             await viewModel.fetchServers()
+         }
+     }
++
++    /// Probes all known servers now and makes the fastest healthy one the active server.
++    @MainActor
++    private func pickFastestServerNow() async {
++        guard !self.isProbingServers else { return }
++        self.isProbingServers = true
++        self.probeStatusText = nil
++        defer { self.isProbingServers = false }
++
++        guard let best = await AnisetteAutoSelect.pickFastest() else {
++            self.probeStatusText = "No healthy server responded"
++            return
++        }
++
++        UserDefaults.standard.menuAnisetteURL = best.address
++        self.selectedServerURL = best.address
++        self.probeStatusText = "\(AnisetteAutoSelect.hostLabel(for: best.address)) · \(Int((best.latency * 1000).rounded())) ms"
++
++        await viewModel.fetchServers()
++        debugLog("Auto-select chose \(best.address) (\(Int(best.latency * 1000)) ms, \(best.headersCount) headers)")
++    }
+ }
+ 
+ 
+diff --git a/SideStore/Core/Anisette/AnisetteAutoSelect.swift b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
+new file mode 100644
+index 0000000..a9d537e
+--- /dev/null
++++ b/SideStore/Core/Anisette/AnisetteAutoSelect.swift
+@@ -0,0 +1,189 @@
++//
++//  AnisetteAutoSelect.swift
++//  SideStore
++//
++//  Picks the fastest healthy Anisette server automatically before each sign-in.
++//  Added by the "auto-select at sign-in" feature patch.
++//
++
++import Foundation
++
++/// Result of probing one Anisette server.
++struct AnisetteServerProbe: Sendable {
++    let address: String
++    /// Best (lowest) round-trip time observed while probing, in seconds.
++    let latency: TimeInterval
++    /// Number of provisioning headers returned by the server.
++    let headersCount: Int
++
++    var hostLabel: String {
++        AnisetteAutoSelect.hostLabel(for: self.address)
++    }
++}
++
++/// Probes every known Anisette server and remembers the quickest healthy one.
++///
++/// An Anisette server answers `GET /` with a JSON dictionary of provisioning
++/// headers; a server that cannot do that within the timeout is treated as
++/// unhealthy and skipped (SideStore's own fail-over still guards the request).
++enum AnisetteAutoSelect {
++
++    /// Per-request timeout used while probing (seconds). Kept short so a
++    /// sign-in never waits long on a dead server.
++    static let probeTimeout: TimeInterval = 2.5
++    /// How many times each server is probed. The fastest run wins.
++    static let probeRounds = 2
++    /// A probe result younger than this is reused instead of probing again.
++    static let cacheLifetime: TimeInterval = 30
++
++    private static let cacheAddressKey = "anisetteAutoSelectLastAddress"
++    private static let cacheLatencyKey = "anisetteAutoSelectLastLatency"
++    private static let cacheDateKey = "anisetteAutoSelectLastDate"
++
++    /// The user option: pick the fastest server automatically at sign-in.
++    static var isEnabled: Bool {
++        // Never auto-switch away from the on-device Anisette (offline) mode.
++        !UserDefaults.standard.isAnisetteOfflineMode && UserDefaults.standard.autoSelectAnisetteServer
++    }
++
++    static func hostLabel(for address: String) -> String {
++        guard let host = URL(string: address)?.host, !host.isEmpty else { return address }
++        return host
++    }
++
++    // MARK: - Public entry points
++
++    /// Called right before a sign-in. Applies the fastest healthy server when
++    /// the option is enabled, reusing a recent probe when one is available.
++    static func applyFastestIfEnabled() async {
++        guard self.isEnabled else { return }
++
++        let chosen: AnisetteServerProbe?
++        if let cached = self.cachedProbe() {
++            chosen = cached
++        } else {
++            chosen = await self.pickFastest()
++        }
++
++        guard let chosen else {
++            debugLog("[AnisetteAutoSelect] No healthy Anisette server found; keeping current selection.")
++            return
++        }
++
++        let address = chosen.address
++        await MainActor.run {
++            UserDefaults.standard.menuAnisetteURL = address
++        }
++        debugLog("[AnisetteAutoSelect] Using \(address) (\(Int((chosen.latency * 1000).rounded())) ms) for sign-in.")
++    }
++
++    /// Probes all active servers concurrently and returns the quickest healthy one.
++    static func pickFastest() async -> AnisetteServerProbe? {
++        let candidates = await self.candidateAddresses()
++        guard !candidates.isEmpty else { return nil }
++
++        var best: AnisetteServerProbe?
++        await withTaskGroup(of: AnisetteServerProbe?.self) { group in
++            for address in candidates {
++                group.addTask {
++                    await AnisetteAutoSelect.probe(address: address)
++                }
++            }
++            for await probe in group {
++                guard let probe else { continue }
++                if best == nil || probe.latency < best!.latency {
++                    best = probe
++                }
++            }
++        }
++
++        if let best {
++            self.store(best)
++        }
++        return best
++    }
++
++    /// Probes a single server twice and keeps the better measurement.
++    static func probe(address: String) async -> AnisetteServerProbe? {
++        let normalized = address.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard let url = URL(string: normalized) else { return nil }
++
++        var bestLatency = TimeInterval.greatestFiniteMagnitude
++        var headersCount = 0
++
++        for _ in 0..<self.probeRounds {
++            var request = URLRequest(url: url)
++            request.httpMethod = "GET"
++            request.timeoutInterval = self.probeTimeout
++            request.cachePolicy = .reloadIgnoringLocalCacheData
++            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
++
++            let started = Date()
++            do {
++                let (data, response) = try await URLSession.shared.data(for: request)
++                let latency = Date().timeIntervalSince(started)
++
++                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
++                    return nil
++                }
++                guard let object = try? JSONSerialization.jsonObject(with: data),
++                      let headers = object as? [String: Any],
++                      let machineIdentifier = headers["X-Apple-I-MD"] as? String,
++                      !machineIdentifier.isEmpty
++                else {
++                    return nil
++                }
++
++                headersCount = headers.count
++                bestLatency = min(bestLatency, latency)
++            } catch {
++                return nil
++            }
++        }
++
++        guard bestLatency.isFinite else { return nil }
++        return AnisetteServerProbe(address: normalized, latency: bestLatency, headersCount: headersCount)
++    }
++
++    // MARK: - Candidates
++
++    /// Servers to probe: the synced server list, plus the current selection and
++    /// the built-in default as a fallback (the synced list can be empty before
++    /// the remote source has been refreshed once).
++    static func candidateAddresses() async -> [String] {
++        var addresses = await AnisetteServersManager.shared.getActiveServerURLs()
++        addresses.append(UserDefaults.standard.menuAnisetteURL)
++        addresses.append(AppConstants.Anisette.Servers.defaultServerURL)
++
++        var seen = Set<String>()
++        var unique: [String] = []
++        for address in addresses {
++            let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
++            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
++            seen.insert(trimmed)
++            unique.append(trimmed)
++        }
++        return unique
++    }
++
++    // MARK: - Cache
++
++    private static func cachedProbe() -> AnisetteServerProbe? {
++        let defaults = UserDefaults.standard
++        guard let address = defaults.string(forKey: self.cacheAddressKey), !address.isEmpty,
++              let date = defaults.object(forKey: self.cacheDateKey) as? Date,
++              Date().timeIntervalSince(date) < self.cacheLifetime
++        else {
++            return nil
++        }
++        let latency = defaults.double(forKey: self.cacheLatencyKey)
++        return AnisetteServerProbe(address: address, latency: latency, headersCount: 0)
++    }
++
++    private static func store(_ probe: AnisetteServerProbe) {
++        let defaults = UserDefaults.standard
++        defaults.set(probe.address, forKey: self.cacheAddressKey)
++        defaults.set(probe.latency, forKey: self.cacheLatencyKey)
++        defaults.set(Date(), forKey: self.cacheDateKey)
++    }
++}
+\ No newline at end of file
