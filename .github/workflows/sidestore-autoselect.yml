@@ -8,18 +8,29 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ss-autoselect
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
+    name: build
+    runs-on: macos-26
+    timeout-minutes: 90
     steps:
       - name: Checkout builder
         uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          echo "== installed =="
+          ls -1 /Applications | grep -i '^Xcode' || true
+          NEWEST=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "picking $NEWEST"
+          sudo xcode-select -s "$NEWEST"
+          xcodebuild -version
+          sw_vers
+          xcodebuild -showsdks | head -20
 
       - name: Checkout SideStore (patched)
         run: |
@@ -33,31 +44,60 @@ jobs:
       - name: Install ldid
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid
 
-      - name: Build, fakesign, package
+      - name: Build
         working-directory: src
         run: |
           set -o pipefail
-          make build 2>&1 | tee /tmp/build.log
-          make fakesign
-          make ipa
+          xcodebuild archive -archivePath ./SideStore \
+            -project AltStore.xcodeproj -scheme SideStore \
+            -sdk iphoneos -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=XYZ0123456 \
+            ORG_IDENTIFIER=com.SideStore \
+            -skipMacroValidation -skipPackagePluginValidation \
+            2>&1 | tee /tmp/build.log
+
+      - name: Fakesign and package
+        working-directory: src
+        run: |
+          make fakesign 2>&1 | tee -a /tmp/build.log
+          make ipa 2>&1 | tee -a /tmp/build.log
           ls -lh *.ipa
           shasum -a 256 *.ipa
+
+      - name: Keep diagnostics
+        if: always()
+        run: |
+          set +e
+          mkdir -p /tmp/diag
+          cp -f /tmp/build.log /tmp/diag/build.log 2>/dev/null
+          { xcodebuild -version; sw_vers; ls -1 /Applications | grep -i '^Xcode'; } > /tmp/diag/env.txt 2>&1
+          grep -nE "error: |fatal error|BUILD FAILED|The following build commands failed|Undefined symbol|ld: " /tmp/diag/build.log 2>/dev/null | head -400 > /tmp/diag/errors.txt
+          du -h /tmp/diag/* 2>/dev/null
+          cd /tmp/diag
+          git init -q .
+          git checkout -q -b ci-diag
+          git add -A
+          git -c user.name=ci-bot -c user.email=ci-bot@users.noreply.github.com \
+            commit -q -m "diag run ${GITHUB_RUN_NUMBER}" || true
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-diag
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SideStore-autoselect-${{ matrix.os }}
+          name: SideStore-autoselect
           path: src/*.ipa
           if-no-files-found: error
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: autoselect-${{ github.run_number }}-${{ matrix.os }}
-          name: SideStore + auto-select (${{ matrix.os }})
+          tag_name: autoselect-${{ github.run_number }}
+          name: SideStore + auto-select
           body: |
-            SideStore built from upstream `a6cb0e7` with `sidestore-autoselect.patch`.
-            Adds the **Auto-Select at Sign-In** option: before every sign-in the app probes
-            the Anisette server list and uses the fastest healthy server.
+            SideStore built from upstream with `sidestore-autoselect.patch`.
+            Adds the **Auto-Select at Sign-In** option: before every sign-in the app
+            probes the Anisette server list and uses the fastest healthy server.
           files: src/*.ipa
           fail_on_unmatched_files: true
