@@ -58,6 +58,21 @@ jobs:
             -skipMacroValidation -skipPackagePluginValidation \
             2>&1 | tee /tmp/build.log
 
+      - name: Inject Simplified Chinese localization
+        run: |
+          set -e
+          APP="src/SideStore.xcarchive/Products/Applications/SideStore.app"
+          cp -R localization/zh-Hans.lproj "$APP/"
+          PB=/usr/libexec/PlistBuddy
+          $PB -c "Delete :CFBundleLocalizations" "$APP/Info.plist" 2>/dev/null || true
+          $PB -c "Add :CFBundleLocalizations array" "$APP/Info.plist"
+          $PB -c "Add :CFBundleLocalizations:0 string en" "$APP/Info.plist"
+          $PB -c "Add :CFBundleLocalizations:1 string zh-Hans" "$APP/Info.plist"
+          echo "== lproj in app =="
+          ls -d "$APP"/*.lproj
+          ls -l "$APP/zh-Hans.lproj"
+          $PB -c "Print :CFBundleLocalizations" "$APP/Info.plist"
+
       - name: Fakesign and package
         working-directory: src
         run: |
