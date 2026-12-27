@@ -58,7 +58,7 @@ index 9c7201e..2aa5424 100644
              #keyPath(UserDefaults.disableAnisetteRotation): false,
              #keyPath(UserDefaults.useOnDeviceAnisette): true,
 diff --git a/AltStore/Settings/AnisetteServerList.swift b/AltStore/Settings/AnisetteServerList.swift
-index b9148a8..0f36f40 100644
+index b9148a8..ba68f7f 100644
 --- a/AltStore/Settings/AnisetteServerList.swift
 +++ b/AltStore/Settings/AnisetteServerList.swift
 @@ -247,6 +247,11 @@ struct AnisetteServersView: View {
@@ -88,7 +88,7 @@ index b9148a8..0f36f40 100644
 +                    }
 +                }
 +
-+                Button {
++                SwiftUI.Button {
 +                    Task { await self.pickFastestServerNow() }
 +                } label: {
 +                    HStack(spacing: 10) {
