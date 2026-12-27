@@ -66,6 +66,22 @@ jobs:
           ls -lh *.ipa
           shasum -a 256 *.ipa
 
+      - name: Publish IPA to ci-ipa branch
+        if: success()
+        run: |
+          set +e
+          git config --global http.postBuffer 524288000
+          mkdir -p /tmp/art && cp ./src/*.ipa /tmp/art/ 2>/dev/null
+          cd /tmp/art
+          shasum -a 256 *.ipa > SHA256SUMS.txt
+          ls -lh
+          git init -q .
+          git checkout -q -b ci-ipa
+          git add -A
+          git -c user.name=ci-bot -c user.email=ci-bot@users.noreply.github.com \
+            commit -q -m "ipa run ${GITHUB_RUN_NUMBER}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-ipa
+
       - name: Keep diagnostics
         if: always()
         run: |
