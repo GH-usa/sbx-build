@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: ss-autoselect
-  cancel-in-progress: true
+  group: ss-autoselect-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   build:
