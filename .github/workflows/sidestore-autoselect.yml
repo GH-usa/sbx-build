@@ -39,7 +39,13 @@ jobs:
           cd src
           git apply --check ../patch/sidestore-autoselect.patch
           git apply ../patch/sidestore-autoselect.patch
-          echo "PATCH_OK $(git rev-parse --short HEAD)"
+          git apply --check ../patch/sidestore-login-fix.patch
+          git apply ../patch/sidestore-login-fix.patch
+          cd Dependencies/SideSign
+          git apply --check ../../../patch/sidesign-pr14.patch
+          git apply ../../../patch/sidesign-pr14.patch
+          cd ../..
+          echo "PATCH_OK $(git rev-parse --short HEAD) + login-fix + sidesign-pr14"
 
       - name: Localize storyboards (source-level zh-Hans)
         run: python3 tools/localize_storyboards.py src
@@ -72,7 +78,7 @@ jobs:
             /usr/bin/plutil -lint "$f"
           done
           $PB -c "Set :CFBundleShortVersionString 0.7.1" "$APP/Info.plist"
-          $PB -c "Set :CFBundleVersion 0704" "$APP/Info.plist"
+          $PB -c "Set :CFBundleVersion 0705" "$APP/Info.plist"
           $PB -c "Set :CFBundleDevelopmentRegion zh-Hans" "$APP/Info.plist" 2>/dev/null || \
             $PB -c "Add :CFBundleDevelopmentRegion string zh-Hans" "$APP/Info.plist"
           $PB -c "Delete :CFBundleLocalizations" "$APP/Info.plist" 2>/dev/null || true
@@ -136,15 +142,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: autoselect-${{ github.run_number }}
-          name: SideStore + auto-select
+          name: SideStore 0.7.1 zh + auto-select + login-fix
           body: |
-            SideStore built from upstream with `sidestore-autoselect.patch`.
-            Adds the **Auto-Select at Sign-In** option: before every sign-in the app
-            probes the Anisette server list and uses the fastest healthy server.
+            SideStore 0.7.1 (build 0705): simplified Chinese UI, Anisette
+            auto-selection, and the `-29004` sign-in fix.
 
-            If a server fails, the app now walks down the server list one by one and
-            retries automatically (also resetting a stale ADI blob), and if the whole
-            sign-in still fails on network/server errors it switches servers and
-            retries the sign-in itself. Simplified Chinese localization is included.
+            - **zh**: source-level storyboard/xib localization plus zh/en
+              `Localizable.strings`, development region `zh-Hans`.
+            - **auto-select**: probes the Anisette server list before sign-in,
+              deep-verifies the fastest candidates, and fails over across servers.
+            - **login-fix** (GordonFreem3n/sidestore-login-fix): SideSign PR #14
+              sends the Xcode client headers (`X-Xcode-Version`, Xcode client info),
+              and `SignInOperation` retries `-29004` up to 6 times while clearing
+              the local Anisette identity/ADI (`AnisetteConfigManager.resetIdentity`).
           files: src/*.ipa
           fail_on_unmatched_files: true

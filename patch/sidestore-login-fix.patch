@@ -1,0 +1,55 @@
+diff --git a/SideStore/Core/Anisette/AnisetteConfigManager.swift b/SideStore/Core/Anisette/AnisetteConfigManager.swift
+index 161f608..b306799 100644
+--- a/SideStore/Core/Anisette/AnisetteConfigManager.swift
++++ b/SideStore/Core/Anisette/AnisetteConfigManager.swift
+@@ -109,6 +109,15 @@ public actor AnisetteConfigManager {
+             UserDefaults.standard.isAnisetteOfflineMode = newValue
+         }
+     }
++
++    /// 清除本地 Anisette 身份（ADI + 标识符），让下一次登录重新申请，
++    /// 用于 Apple 返回 -29004（身份被拒绝）时的自愈。
++    public nonisolated func resetIdentity() {
++        anisetteIdentifier = nil
++        anisetteAdiBlob = nil
++        try? FileManager.default.removeItem(at: configFileURL)
++        SideSign.AnisetteDataManager.shared.clearCache()
++    }
+     
+     public func loadConfig() -> AnisetteConfig {
+         let ud = UserDefaults.standard
+diff --git a/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift b/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
+index 1ff9135..4164715 100644
+--- a/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/SignInOperation.swift
+@@ -128,7 +128,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
+             if self.isCancelled { throw OperationError.cancelled }
+             
+             do {
+-                let (account, session) = try await self.signIn(appleID: appleID, password: password)
++                let (account, session) = try await self.signInWithRetry(appleID: appleID, password: password)
+                 self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
+                 
+                 await handler.handleSignInResult(.success((account, session)))
+@@ -171,6 +171,21 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
+         return (account, session)
+     }
+ 
++    /// Apple 返回 -29004 时（本机 Anisette 身份被拒绝），丢弃旧身份后重试，
++    /// 最多 6 次；全部失败则抛出最后一次错误。
++    private func signInWithRetry(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
++        for attempt in 1..<6 {
++            do {
++                return try await self.signIn(appleID: appleID, password: password)
++            } catch ALTServerError.underlyingError(code: -29004, message: _) {
++                if self.isCancelled { throw OperationError.cancelled }
++                self.debugLog("[SignInOperation] signIn rejected with -29004, resetting anisette identity (attempt \(attempt)/5)")
++                AnisetteConfigManager.shared.resetIdentity()
++                try await Task.sleep(nanoseconds: 5_000_000_000)
++            }
++        }
++        return try await self.signIn(appleID: appleID, password: password)
++    }
+ 
+     private func provision(team: ALTTeam,
+                            session: ALTAppleAPISession,
