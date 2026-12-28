@@ -78,7 +78,7 @@ jobs:
             /usr/bin/plutil -lint "$f"
           done
           $PB -c "Set :CFBundleShortVersionString 0.7.1" "$APP/Info.plist"
-          $PB -c "Set :CFBundleVersion 0705" "$APP/Info.plist"
+          $PB -c "Set :CFBundleVersion 0706" "$APP/Info.plist"
           $PB -c "Set :CFBundleDevelopmentRegion zh-Hans" "$APP/Info.plist" 2>/dev/null || \
             $PB -c "Add :CFBundleDevelopmentRegion string zh-Hans" "$APP/Info.plist"
           $PB -c "Delete :CFBundleLocalizations" "$APP/Info.plist" 2>/dev/null || true
