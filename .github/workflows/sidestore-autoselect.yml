@@ -41,6 +41,9 @@ jobs:
           git apply ../patch/sidestore-autoselect.patch
           echo "PATCH_OK $(git rev-parse --short HEAD)"
 
+      - name: Localize storyboards (source-level zh-Hans)
+        run: python3 tools/localize_storyboards.py src
+
       - name: Install ldid
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid
 
@@ -63,16 +66,19 @@ jobs:
           set -e
           APP="src/SideStore.xcarchive/Products/Applications/SideStore.app"
           cp -R localization/zh-Hans.lproj "$APP/"
+          cp -R localization/zh-Hans.lproj "$APP/en.lproj"
           PB=/usr/libexec/PlistBuddy
-          for f in "$APP"/zh-Hans.lproj/*.strings; do
+          for f in "$APP"/zh-Hans.lproj/*.strings "$APP"/en.lproj/*.strings; do
             /usr/bin/plutil -lint "$f"
           done
           $PB -c "Set :CFBundleShortVersionString 0.7.1" "$APP/Info.plist"
-          $PB -c "Set :CFBundleVersion 0702" "$APP/Info.plist"
+          $PB -c "Set :CFBundleVersion 0704" "$APP/Info.plist"
+          $PB -c "Set :CFBundleDevelopmentRegion zh-Hans" "$APP/Info.plist" 2>/dev/null || \
+            $PB -c "Add :CFBundleDevelopmentRegion string zh-Hans" "$APP/Info.plist"
           $PB -c "Delete :CFBundleLocalizations" "$APP/Info.plist" 2>/dev/null || true
           $PB -c "Add :CFBundleLocalizations array" "$APP/Info.plist"
-          $PB -c "Add :CFBundleLocalizations:0 string en" "$APP/Info.plist"
-          $PB -c "Add :CFBundleLocalizations:1 string zh-Hans" "$APP/Info.plist"
+          $PB -c "Add :CFBundleLocalizations:0 string zh-Hans" "$APP/Info.plist"
+          $PB -c "Add :CFBundleLocalizations:1 string en" "$APP/Info.plist"
           echo "== lproj in app =="
           ls -d "$APP"/*.lproj
           ls -l "$APP/zh-Hans.lproj"
