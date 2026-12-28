@@ -43,7 +43,7 @@ jobs:
           git apply --check ../../../patch/sidesign-pr14.patch
           git apply ../../../patch/sidesign-pr14.patch
           cd ../..
-          echo "PATCH_OK $(git rev-parse --short HEAD) + jz-certmatch + login-fix + sidesign-pr14"
+          echo "PATCH_OK $(git rev-parse --short HEAD) + jz-certmatch + login-fix + sidesign-zh7(PR15 gs-headers + PR14 serial)"
 
       - name: Localize storyboards (source-level zh-Hans)
         run: python3 tools/localize_storyboards.py src
@@ -76,7 +76,7 @@ jobs:
             /usr/bin/plutil -lint "$f"
           done
           $PB -c "Set :CFBundleShortVersionString 0.7.1" "$APP/Info.plist"
-          $PB -c "Set :CFBundleVersion 0706" "$APP/Info.plist"
+          $PB -c "Set :CFBundleVersion 0707" "$APP/Info.plist"
           $PB -c "Set :CFBundleDevelopmentRegion zh-Hans" "$APP/Info.plist" 2>/dev/null || \
             $PB -c "Add :CFBundleDevelopmentRegion string zh-Hans" "$APP/Info.plist"
           $PB -c "Delete :CFBundleLocalizations" "$APP/Info.plist" 2>/dev/null || true
