@@ -37,15 +37,13 @@ jobs:
           git clone --depth 1 --recurse-submodules --shallow-submodules \
             https://github.com/SideStore/SideStore.git src
           cd src
-          git apply --check ../patch/sidestore-autoselect.patch
-          git apply ../patch/sidestore-autoselect.patch
-          git apply --check ../patch/sidestore-login-fix.patch
-          git apply ../patch/sidestore-login-fix.patch
+          git apply --check ../patch/sidestore-zh-jz-loginfix.patch
+          git apply ../patch/sidestore-zh-jz-loginfix.patch
           cd Dependencies/SideSign
           git apply --check ../../../patch/sidesign-pr14.patch
           git apply ../../../patch/sidesign-pr14.patch
           cd ../..
-          echo "PATCH_OK $(git rev-parse --short HEAD) + login-fix + sidesign-pr14"
+          echo "PATCH_OK $(git rev-parse --short HEAD) + jz-certmatch + login-fix + sidesign-pr14"
 
       - name: Localize storyboards (source-level zh-Hans)
         run: python3 tools/localize_storyboards.py src
